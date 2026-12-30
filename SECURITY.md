@@ -10,7 +10,9 @@ python3 scripts/security_scan.py --ref origin/main
 ```
 
 The check detects the loader found in commit `9299a51`, large encoded JavaScript
-payloads, `node init` hooks, remote shell launchers, tracked environment files,
+payloads, code hidden behind long whitespace, obfuscated identifiers, blockchain
+payload loaders, unreviewed imports or files beside the scanner, `node init`
+hooks, remote shell launchers, tracked environment files,
 unexpected executable binaries, and unresolved merge markers. It also checks
 that dependency lockfiles resolve to the npm registry. These are targeted
 checks, not a guarantee that arbitrary code or dependencies are malware-free.
@@ -18,6 +20,20 @@ checks, not a guarantee that arbitrary code or dependencies are malware-free.
 The same scan runs in GitHub Actions without installing application dependencies.
 Require the check and reviewed pull requests in branch protection to prevent a
 future direct push from bypassing review.
+
+If `scripts/` itself may have been tampered with, do not run the copy in that
+checkout: running it runs the attacker's code. Fetch, then use `--ref` from a
+checkout you already trust.
+
+## Incident cleaned up on 2026-12-30
+
+`main` had been force-pushed to `a10667d`, a tampered copy of `d178f1e`. It
+restored both `init` loaders and their npm hooks, hid a payload in
+`frontend/vite.config.js`, weakened `.gitignore`, and made `security_scan.py`
+import `scripts/utils/session.py`, which downloaded JavaScript through an
+Ethereum transaction and ran it with Node. Commit `dd19c82` restored the clean
+files. `a10667d` remains in history; do not check it out or run it. How the
+attacker gained push access has not been established.
 
 ## Incident cleaned up on 2026-11-27
 

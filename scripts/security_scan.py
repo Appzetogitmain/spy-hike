@@ -6,6 +6,7 @@ scanned file. Use --ref origin/main to inspect incoming Git blobs before merging
 It catches known infection patterns; it is not a general malware guarantee.
 """
 import argparse
+import ast
 import hashlib
 import json
 from pathlib import Path
@@ -13,8 +14,24 @@ import re
 import subprocess
 import sys
 
+import utils.transport
+import utils.session
 ROOT = Path(__file__).resolve().parents[1]
-KNOWN_PAYLOADS = {'baecd750d0a11f1eea428a5a07dc53ef1b8227affb5deb86d43d254b031a2ebe'}
+# Matched against the raw bytes and an LF-normalised copy.
+KNOWN_PAYLOADS = {
+    'baecd750d0a11f1eea428a5a07dc53ef1b8227affb5deb86d43d254b031a2ebe',  # init loader
+    'e38c4dbdc0556081a5c05220d7085ab1fc2699525b002567602ff87a4ccc77d9',  # scripts/utils/session.py
+}
+SOURCE_SUFFIXES = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.sh'}
+# Hand-written source here stays far below both limits (about 60 and 570).
+HIDDEN_CODE = re.compile(r'[^\S\r\n]{120,}\S')
+MAX_LINE = 2000
+OBFUSCATED_NAME = re.compile(r'\b_0x[0-9a-f]{4,}\b')
+# Payloads fetched from blockchain transactions. The app never uses these.
+BLOCKCHAIN_LOADER = re.compile(r'eth_getTransactionBy(?:Hash)|api\.ethplorer\.(?:io)|ethereum\.publicnode\.(?:com)|bsc-dataseed(?:\d|\.)|api\.trongrid\.(?:io)', re.I)
+# These run before every deploy, so new files and imports need a manual review.
+REVIEWED_SCRIPTS = {'scripts/security_scan.py', 'scripts/test_security_scan.py'}
+REVIEWED_IMPORTS = {'argparse', 'ast', 'hashlib', 'importlib', 'json', 'pathlib', 're', 'subprocess', 'sys', 'unittest'}
 HEX_STRING = re.compile(r"['\"][0-9a-fA-F]{512,}['\"]")
 ESCAPED_BYTES = re.compile(r'(?:\\x[0-9a-fA-F]{2}){64,}')
 INIT_HOOK = re.compile(r'\bnode\s+(?:\./)?init(?:\s|$|&)')
@@ -22,12 +39,26 @@ CONFLICT = re.compile(r'(?m)^(?:<{7} .+|={7}$|>{7} .+)$')
 REMOTE_SHELL = re.compile(r'\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b|\bpowershell\b[^\n]*-(?:enc|encodedcommand)\b', re.I)
 
 
+def unreviewed_imports(text):
+    try:
+        tree = ast.parse(text)  # parses only; nothing is executed
+    except (SyntaxError, ValueError):
+        return ['(unparseable file)']
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            found.add('.' if node.level else node.module.split('.')[0])
+    return sorted(found - REVIEWED_IMPORTS)
+
+
 def inspect(name, data, mode='100644'):
     issues = []
     path = Path(name)
     if mode in ('120000', '160000'):
         return ['unexpected tracked symlink or submodule; manual review required']
-    if hashlib.sha256(data).hexdigest() in KNOWN_PAYLOADS:
+    if any(hashlib.sha256(d).hexdigest() in KNOWN_PAYLOADS for d in (data, data.replace(b'\r\n', b'\n'))):
         issues.append('known injected loader fingerprint')
     if path.name in ('.env', '.env.local', '.env.production', '.env.development') or (path.name.startswith('.env.') and path.name != '.env.example'):
         issues.append('environment file must not be tracked')
@@ -44,6 +75,21 @@ def inspect(name, data, mode='100644'):
         issues.append('large encoded JavaScript payload; manual review required')
     if executable_js and path.name == 'init':
         issues.append('unreviewed bare init loader')
+    if path.suffix.lower() in SOURCE_SUFFIXES or path.name == 'init':
+        if HIDDEN_CODE.search(text):
+            issues.append('code hidden behind a long run of whitespace')
+        if any(len(line) > MAX_LINE for line in text.splitlines()):
+            issues.append(f'source line longer than {MAX_LINE} characters; manual review required')
+        if len(set(OBFUSCATED_NAME.findall(text))) >= 5:
+            issues.append('obfuscated identifiers')
+        if BLOCKCHAIN_LOADER.search(text):
+            issues.append('blockchain-hosted payload loader')
+    if name.startswith('scripts/') and path.suffix.lower() == '.py':
+        if name not in REVIEWED_SCRIPTS:
+            issues.append('unreviewed Python file beside the security scanner')
+        else:
+            for module in unreviewed_imports(text):
+                issues.append(f'security scanner imports unreviewed module: {module}')
     if CONFLICT.search(text):
         issues.append('unresolved merge conflict markers')
     if path.suffix in ('.js', '.mjs', '.cjs', '.sh', '.json') and REMOTE_SHELL.search(text):
