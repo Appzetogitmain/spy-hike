@@ -7,6 +7,7 @@ import { createApp } from '../../src/app.js';
 
 const mobile = '9876543210';
 const app = createApp();
+const directUrl = 'https://cloud.smsindiahub.in/api/mt/SendSMS';
 let fetchMock;
 const sentCode = () => new URL(fetchMock.mock.calls.at(-1)[0]).searchParams.get('text').match(/is (\d{6})\.BGADEC$/)[1];
 const success = () => ({ ok: true, json: async () => ({ ErrorCode: '000', JobId: 'test-job' }) });
@@ -15,6 +16,7 @@ beforeAll(async () => { await OtpChallenge.init(); });
 beforeEach(() => {
   env.otpMock = false;
   env.smsindiahubApiKey = 'test-api-key';
+  env.smsindiahubApiUrl = directUrl;
   fetchMock = vi.fn().mockImplementation(async () => success());
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -103,6 +105,32 @@ describe('SMSINDIAHUB OTP', () => {
     env.smsindiahubApiKey = '';
     await expect(otpProvider.sendOtp(mobile)).rejects.toMatchObject({ statusCode: 503 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends through the relay URL when one is configured', async () => {
+    env.smsindiahubApiUrl = 'https://sms-relay.example.workers.dev/api/mt/SendSMS';
+    await otpProvider.sendOtp(mobile);
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.origin + url.pathname).toBe('https://sms-relay.example.workers.dev/api/mt/SendSMS');
+    expect(url.searchParams.get('number')).toBe(`91${mobile}`);
+    expect(await otpProvider.verifyOtp(mobile, sentCode())).toBe(true);
+  });
+
+  it.each(['http://relay.example.com/api/mt/SendSMS', 'not-a-url'])('refuses the unsafe gateway URL %s', async (value) => {
+    env.smsindiahubApiUrl = value;
+    await expect(otpProvider.sendOtp(mobile)).rejects.toMatchObject({ statusCode: 503 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('logs why a send failed without the key, number or code', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fetchMock.mockImplementation(async (url) => { throw new Error(`failed: ${url}`); });
+      await expect(otpProvider.sendOtp(mobile)).rejects.toMatchObject({ statusCode: 502 });
+      const output = JSON.stringify(log.mock.calls);
+      expect(output).toContain('cloud.smsindiahub.in');
+      for (const secret of ['test-api-key', mobile, sentCode()]) expect(output).not.toContain(secret);
+    } finally { log.mockRestore(); }
   });
 
   it('uses only the configured mock code with no network request', async () => {

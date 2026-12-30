@@ -38,6 +38,21 @@ gateway acceptance, not confirmed handset delivery. Login, signup verification,
 password reset and profile mobile verification use this provider. Email OTP is a
 separate existing stub and is not delivered by this SMS integration.
 
+## Relay for servers that cannot reach SMSIndiaHub
+
+If OTP requests fail after about 10 seconds and the backend log shows
+`[otp] SMS send failed` with `error: 'TimeoutError'`, the server cannot reach the
+gateway. Route requests through a Cloudflare Worker:
+
+1. Create a Worker in a Cloudflare account you control and paste in
+   `cloudflare/sms-relay-worker.js`, with the server's public IPv4 and IPv6
+   addresses in `ALLOWED_IPS`. Node may connect over either one.
+2. Set `SMSINDIAHUB_API_URL=https://<worker>.<subdomain>.workers.dev/api/mt/SendSMS`
+   in `.env` and restart the backend.
+
+Remove `SMSINDIAHUB_API_URL` and restart to go back to the direct gateway. The API
+key, phone numbers and OTPs pass through the Worker, so do not log its requests.
+
 Run the gateway and authentication checks with:
 
 ```sh

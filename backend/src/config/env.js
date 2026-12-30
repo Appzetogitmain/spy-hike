@@ -19,6 +19,9 @@ export const env = {
   otpMock: (process.env.OTP_MOCK || 'false').trim().toLowerCase() === 'true',
   otpMockCode: (process.env.OTP_MOCK_CODE || '123456').trim(),
   smsindiahubApiKey: (process.env.SMSINDIAHUB_API_KEY || '').trim(),
+  // Point this at the Cloudflare relay (cloudflare/sms-relay-worker.js) when the
+  // server cannot reach SMSIndiaHub directly. Unset uses the direct gateway.
+  smsindiahubApiUrl: (process.env.SMSINDIAHUB_API_URL || 'https://cloud.smsindiahub.in/api/mt/SendSMS').trim(),
   smsindiahubSenderId: (process.env.SMSINDIAHUB_SENDER_ID || 'BGADEC').trim(),
   smsindiahubPeId: (process.env.SMSINDIAHUB_PE_ID || '1001164203633432409').trim(),
   smsindiahubTemplateId: (process.env.SMSINDIAHUB_TEMPLATE_ID || '1007282516644508833').trim(),

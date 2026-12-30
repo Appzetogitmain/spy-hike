@@ -6,6 +6,8 @@ import { ApiError } from '../utils/ApiError.js';
 const TTL_SECONDS = 300;
 const RESEND_SECONDS = 45;
 const MAX_ATTEMPTS = 5;
+// The query string carries the API key and OTP, so never send it unencrypted.
+const isHttpsUrl = (value) => URL.canParse(value) && new URL(value).protocol === 'https:';
 const digest = (mobile, code) => createHmac('sha256', env.jwtSecret)
   .update(`${mobile}:${code}`).digest('hex');
 
@@ -20,7 +22,7 @@ export const otpProvider = {
     validateMobile(mobile);
     if (env.otpMock) return { sent: true, mobile, provider: 'mock', retryAfter: RESEND_SECONDS };
     if (!env.smsindiahubApiKey || !env.smsindiahubSenderId || !env.smsindiahubPeId
-      || !env.smsindiahubTemplateId || !env.smsindiahubBrand) {
+      || !env.smsindiahubTemplateId || !env.smsindiahubBrand || !isHttpsUrl(env.smsindiahubApiUrl)) {
       throw new ApiError(503, 'SMS gateway is not configured. Contact support.');
     }
     const code = String(randomInt(100000, 1000000));
@@ -39,19 +41,25 @@ export const otpProvider = {
       if (err.code === 11000) throw new ApiError(429, 'Please wait 45 seconds before requesting another OTP.');
       throw err;
     }
-    const url = new URL('https://cloud.smsindiahub.in/api/mt/SendSMS');
+    const url = new URL(env.smsindiahubApiUrl);
     url.search = new URLSearchParams({
       APIKey: env.smsindiahubApiKey, senderid: env.smsindiahubSenderId,
       channel: 'Trans', DCS: '0', flashsms: '0', number: `91${mobile}`,
       text: `Welcome to the ${env.smsindiahubBrand} powered by Appzeto.Your OTP for registration is ${code}.BGADEC`,
       PEId: env.smsindiahubPeId, DLTTemplateId: env.smsindiahubTemplateId,
     }).toString();
+    let httpStatus;
+    let gatewayCode;
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+      httpStatus = response.status;
       const result = await response.json();
+      gatewayCode = result?.ErrorCode;
       if (!response.ok || result?.ErrorCode !== '000' || !result.JobId) throw new Error('SMS rejected');
       await OtpChallenge.updateOne({ _id: challenge._id, codeHash }, { $set: { delivered: true } });
-    } catch {
+    } catch (err) {
+      // Reason only: error messages and provider text could contain the URL or key.
+      console.error('[otp] SMS send failed', { host: url.host, error: err.name, cause: err.cause?.code, httpStatus, gatewayCode });
       await OtpChallenge.deleteOne({ _id: challenge._id, codeHash });
       // Never expose the URL, API key, OTP or provider response.
       throw new ApiError(502, 'Could not send OTP. Please try again.');
